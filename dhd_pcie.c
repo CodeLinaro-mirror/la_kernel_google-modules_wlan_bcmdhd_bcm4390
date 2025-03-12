@@ -2609,6 +2609,7 @@ dhdpcie_dongle_attach(dhd_bus_t *bus)
 	sbpcieregs_t *sbpcieregs;
 	bool dongle_reset_needed;
 	uint16 chipid;
+	uint32 FISCtrlStatus;
 
 	BCM_REFERENCE(chipid);
 
@@ -2691,6 +2692,24 @@ dhdpcie_dongle_attach(dhd_bus_t *bus)
 
 	if (MULTIBP_ENAB(bus->sih)) {
 		dhd_bus_pcie_pwr_req_nolock(bus);
+	}
+
+	/*
+	 * If FIS done bit is set, then clear it, set chip big hammer
+	 * and return. This bit will be cleared only after Chip big hammer.
+	 */
+	FISCtrlStatus = PMU_REG(bus->sih, FISCtrlStatus, 0, 0);
+	DHD_PRINT(("%s: FISCtrlStatus:0x%x\n", __FUNCTION__, FISCtrlStatus));
+	if ((FISCtrlStatus & PMU_CLEAR_FIS_DONE_MASK)) {
+		DHD_ERROR(("%s: FIS Done bit is set, clear it and exit\n",
+			__FUNCTION__));
+		PMU_REG(bus->sih, FISCtrlStatus, PMU_CLEAR_FIS_DONE_MASK,
+			PMU_CLEAR_FIS_DONE_MASK);
+		if (bus->dhd) {
+			DHD_ERROR(("%s : Set do_chip_bighammer\n", __FUNCTION__));
+			bus->dhd->do_chip_bighammer = TRUE;
+		}
+		goto fail;
 	}
 
 	/* Calling after requesting dm1 (Wl) power as there are mac wrapper regs */
@@ -3256,6 +3275,31 @@ dhdpcie_advertise_bus_cleanup(dhd_pub_t *dhdp)
 				__FUNCTION__));
 		}
 #endif /* DHD_DONGLE_TRAP_IN_DETACH */
+
+		/*
+		 * Reset 5G RFFE Gpio lines on reboot from DHD.
+		 * JIRA:SWDHD-4585 RB:302458
+		 *
+		 * Reset the Gpio lines only when all conditions are satisfied
+		 * 1. Reboot path 2. link state is good.
+		 */
+		if (dhdp->reset_5g_rffe_vio == TRUE) {
+#ifdef DHD_RESET_FEM_5G_RFFE_VI0
+			uint16 chipid;
+			dhdp->bus->link_state = dhdpcie_get_link_state(dhdp->bus);
+			if (dhdp->bus->link_state == DHD_PCIE_ALL_GOOD) {
+				chipid = dhd_get_chipid(dhdp->bus);
+				if (BCM4390_CHIP(chipid)) {
+					si_reset_5g_rffe_vio(dhdp->bus->sih);
+				}
+			} else {
+				DHD_PRINT(("%s: link already bad, link state %u\n",
+					__func__, dhdp->bus->link_state));
+			}
+#endif /* DHD_RESET_FEM_5G_RFFE_VI0 */
+			dhdp->reset_5g_rffe_vio = FALSE;
+		}
+
 		DHD_GENERAL_LOCK(dhdp, flags);
 		dhdp->busstate = DHD_BUS_DOWN_IN_PROGRESS;
 		DHD_GENERAL_UNLOCK(dhdp, flags);
